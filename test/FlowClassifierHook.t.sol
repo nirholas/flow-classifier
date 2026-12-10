@@ -147,6 +147,39 @@ contract FlowClassifierHookTest is ForgeTest {
         assertEq(measured.amount1(), unmeasured.amount1(), "the hook must not change what the trader receives");
     }
 
+    function test_aDustSwapFirstInTheBlockMakesTheRealTradeCountAsFollowing() public {
+        // First-in-block is a position, not a property of the trade. Anyone who pays the swap fee for a dust swap at the
+        // top of a block takes the lead slot, and the large trade behind it is filed with the followers.
+        for (uint256 i = 0; i < 3; i++) {
+            vm.roll(block.number + 1);
+            swap(watched, true, -1e12, ZERO_BYTES);
+            swap(watched, true, -8e17, ZERO_BYTES);
+        }
+
+        (uint256 swaps, uint256 lead, uint256 leadTicks, uint256 followTicks) = hook.flowStats(watchedId);
+        assertEq(swaps, 6);
+        assertEq(lead, 3, "the dust swaps took every lead slot");
+        assertLt(leadTicks, followTicks, "the real movement was filed under following");
+        assertLt(hook.leadImpactRatioBps(watchedId), 10_000, "the ratio now reads as if leaders move the price less");
+    }
+
+    function test_leadershipIsTrackedPerPool() public {
+        PoolKey memory second = PoolKey(currency0, currency1, 3000, 10, IHooks(address(hook)));
+        PoolId secondId = second.toId();
+        manager.initialize(second, SQRT_PRICE_1_1);
+        modifyLiquidityRouter.modifyLiquidity(
+            second, ModifyLiquidityParams(-12000, 12000, 1e19, bytes32(0)), ZERO_BYTES
+        );
+
+        swap(watched, true, -1e15, ZERO_BYTES);
+        swap(second, true, -1e15, ZERO_BYTES);
+
+        (, uint256 leadWatched,,) = hook.flowStats(watchedId);
+        (, uint256 leadSecond,,) = hook.flowStats(secondId);
+        assertEq(leadWatched, 1);
+        assertEq(leadSecond, 1, "a swap in another pool does not take this pool's lead slot");
+    }
+
     function test_countersSaturateRatherThanWrap() public {
         SaturatingHarness harness = new SaturatingHarness();
 
