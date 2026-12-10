@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FlowClassifier: Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures</title>
-<meta name="description" content="Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.">
+<title>FlowClassifier: Uniswap v4 hook that publishes a pool's order-flow stats on-chain</title>
+<meta name="description" content="FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes it on-chain: the share of swaps first in their block and how far they move price versus later swaps. It never changes a swap. Unaudited.">
 <link rel="canonical" href="https://flow-classifier.pages.dev/">
 <meta name="robots" content="index, follow, max-image-preview:large">
 <meta name="theme-color" content="#07080b">
@@ -12,20 +12,20 @@
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="FlowClassifier">
 <meta property="og:title" content="FlowClassifier">
-<meta property="og:description" content="Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.">
+<meta property="og:description" content="FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes it on-chain: the share of swaps first in their block and how far they move price versus later swaps. It never changes a swap. Unaudited.">
 <meta property="og:url" content="https://flow-classifier.pages.dev/">
 <meta property="og:image" content="https://flow-classifier.pages.dev/og.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="FlowClassifier">
-<meta name="twitter:description" content="Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.">
+<meta name="twitter:description" content="FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes it on-chain: the share of swaps first in their block and how far they move price versus later swaps. It never changes a swap. Unaudited.">
 <meta name="twitter:image" content="https://flow-classifier.pages.dev/og.png">
 
 <link rel="stylesheet" href="/assets/site.css">
 <link rel="alternate" type="text/plain" title="For language models" href="/llms.txt">
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"FlowClassifier","description":"Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.","url":"https://flow-classifier.pages.dev","codeRepository":"https://github.com/nirholas/flow-classifier","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"mev, public-good, analytics, order-flow, oracle-free","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareSourceCode","name":"FlowClassifier","description":"FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes it on-chain: the share of swaps first in their block and how far they move price versus later swaps. It never changes a swap. Unaudited.","url":"https://flow-classifier.pages.dev","codeRepository":"https://github.com/nirholas/flow-classifier","programmingLanguage":"Solidity","runtimePlatform":"Ethereum Virtual Machine","license":"https://www.apache.org/licenses/LICENSE-2.0","keywords":"mev, public-good, analytics, order-flow, oracle-free","isPartOf":{"@type":"WebSite","name":"HookForge","url":"https://hookforge.pages.dev"}}</script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -72,40 +72,36 @@
 
   <section class="shell">
     <h2 id="how">How it works</h2>
-      <p>Almost every fee mechanism in this catalogue is a guess about who is trading. The staleness tax guesses from elapsed time. The priority-fee tax guesses from what a trade bid for its position.</p>
-      <p>Each one re-derives the same hidden quantity privately, none of them publishes it, and no two of them agree. The quantity they are all reaching for has a clean on-chain signature. Arbitrage arrives first in its block, because being second is worthless when the whole trade is closing a gap somebody else can close instead.</p>
-      <p>Ordinary flow does not care where in a block it lands. So the split between swaps that led their block and swaps that followed one is a measurable proxy for the split between informed and uninformed flow, and the ratio of how far each population moves the price is a measure of how expensive the informed half is. This hook counts both and publishes them through {IFlowStats}: - `leadShareBps`: the fraction of swaps that were first in their block.</p>
-      <p>- `leadImpactRatioBps`: how much further the average leading swap moves the price than the average following one. `10_000` means they move it equally. A pool being arbitraged reads well above that.</p>
-      <p>The point is that it is a public good rather than a mechanism. It sets no fee, returns no delta, takes no payment and rejects nothing; a test asserts that a swap through a measured pool receives exactly what the same swap through an identical unhooked pool receives. Other hooks can price from it, routers can prefer pools whose flow is cheap to fill, providers can decide whether a pool is worth quoting, and indexers can rank pools by something more meaningful than volume.</p>
-      <p>Counters saturate rather than wrap. A wrapped counter reports a small number where a huge one belongs and every ratio derived from it becomes quietly wrong; a saturated one stops moving and keeps the last true value, which is a failure a reader can notice.</p>
+    <p>Almost every fee mechanism in this catalogue is a guess about who is trading, and each one re-derives the same hidden quantity privately. This hook measures it once and publishes it.</p>
+    <p>The signature it uses is position in the block. Arbitrage arrives first, because being second is worthless when the whole trade is closing a gap somebody else can close instead. Ordinary flow does not care where in a block it lands. So the split between swaps that led their block and swaps that followed one is a proxy for the split between informed and uninformed flow, and how far each group moves the price is a proxy for how costly the informed half is.</p>
+    <p>In <code>beforeSwap</code> the hook reads the pool's tick and checks whether this pool's last traded block equals <code>block.number</code>. In <code>afterSwap</code> it reads the tick again, takes the absolute difference, and files the swap under leading or following. It publishes two numbers:</p>
+    <ul>
+      <li><code>leadShareBps</code>: leading swaps divided by all swaps, in basis points.</li>
+      <li><code>leadImpactRatioBps</code>: the average ticks moved by a leading swap divided by the average for a following swap. <code>10_000</code> means they move the price equally. A pool being arbitraged reads well above that.</li>
+    </ul>
+    <p>It sets no fee, returns no delta, takes no payment and rejects nothing. A test checks that a swap through a measured pool receives exactly what the same swap through an identical unhooked pool receives. Counters saturate instead of wrapping.</p>
+    <ul>
+      <li><strong>The ratio reads zero when it cannot be computed.</strong> Zero means no usable ratio, not parity.</li>
+      <li><strong>The numbers can be gamed by anyone who pays for a swap.</strong> A dust swap at the top of a block takes the lead slot and the large trade behind it is filed under following.</li>
+      <li><strong>Impact is measured in ticks, so it is coarse.</strong></li>
+      <li><strong>"Block" means <code>block.number</code></strong>, which is not the chain's own block height on every chain.</li>
+    </ul>
 
     <div class="callout callout--prior"><h3>Prior art</h3><p>Off-chain, order-flow toxicity is standard: VPIN, markout, and the lead-lag analysis every market maker runs on its own fills. On-chain, hooks consume such signals privately to set a fee. Publishing the measurement itself, from a hook that deliberately does nothing else, so that every other contract can read one pool's flow quality instead of each guessing at it, is the contribution here.</p></div>
     <div class="callout callout--warn"><h3>Where it does not help</h3><p>First-in-block is a proxy, not a fact. A private-mempool arbitrage that lands second still leads economically, and an ordinary swap that happens to be first is counted as leading. The measure is meaningful in aggregate over many blocks and says nothing reliable about any single swap.</p>
       <p>On a chain with sub-second blocks where most blocks hold one swap, nearly everything leads and the ratio degenerates.</p></div>
 
     <h2 id="using">Using it</h2>
-    <p>
-      Uniswap v4 removed <code>hookData</code> from <code>initialize</code>, so per-pool parameters arrive out of band.
-      Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards,
-      including you.
-    </p>
-    <pre><code>poolManager.initialize(key, startingSqrtPriceX96);</code></pre>
+    <p>This hook needs no configuration. Deploy it with the chain's v4 <code>PoolManager</code> as its only constructor argument, then create a pool whose key names it. Read the numbers through <code>IFlowStats</code>.</p>
+    <p>A pool's hook is fixed in its key, so create the pool with this hook's address and every swap is measured from the first one.</p>
+    <pre><code>poolManager.initialize(key, startingSqrtPriceX96);
+
+uint256 share = IFlowStats(address(hook)).leadShareBps(key.toId());
+uint256 ratio = IFlowStats(address(hook)).leadImpactRatioBps(key.toId());</code></pre>
     
 
     <h3>Parameters</h3>
     <p>This hook takes no per-pool configuration.</p>
-
-    <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
-import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
-
-const hook = getHook("flow-classifier");
-const key  = poolKeyFor({
-  hook: hookAddress("flow-classifier", 8453),   // Base
-  currencyA: USDC, currencyB: WETH,
-  tickSpacing: 60,
-});</code></pre>
 
     
 
