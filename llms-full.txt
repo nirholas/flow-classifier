@@ -1,31 +1,52 @@
 # flow-classifier
 
-> Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.
+> FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes it on-chain: the share of swaps first in their block and how far they move price versus later swaps. It never changes a swap. Unaudited.
 
 # FlowClassifier
 
-**Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.**
-
-A production Uniswap v4 hook. It holds no funds and takes no fee for itself. No owner, no pause switch, no upgrade path.
+FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes the result on-chain: what share of swaps were first in their block, and how much further those leading swaps move the price than the swaps behind them. It does not change what any swap pays or receives. It is unaudited.
 
 - **Site:** https://flow-classifier.pages.dev
 - **Catalogue:** https://hookforge.pages.dev
 - **Contract:** [`src/hooks/FlowClassifierHook.sol`](src/hooks/FlowClassifierHook.sol)
 - **Licence:** Apache-2.0
 
+## What it does
+
+| | |
+| --- | --- |
+| Callbacks | `beforeSwap`, `afterSwap` (2 of 14, address mask `0xc0`) |
+| What it records | Per pool: swap count, leading swap count, cumulative absolute tick movement of leading swaps, and of all other swaps |
+| Leading | A swap is leading when it is the first swap this pool sees in the current `block.number` |
+| Published as | `flowStats(id)`, `leadShareBps(id)` and `leadImpactRatioBps(id)`, the `IFlowStats` interface, announced through ERC-165. Every swap also emits `FlowObserved(id, lead, ticksMoved)` |
+| Effect on swaps | None. `beforeSwap` returns a zero delta and no fee override, and a test checks a swap through a measured pool against an identical unhooked pool |
+| Fee | Not touched. The pool keeps whatever fee its key sets, static or dynamic |
+| Liquidity | Not touched. The hook claims no liquidity callbacks |
+| Where value goes | Nowhere. The hook has no payable function and takes no balance delta, so it holds no funds |
+| Pools served | Any number of pools, each with its own counters. No configuration |
+| Admin | None. No owner, no pause key, no upgrade path |
+| Constructor | `FlowClassifierHook(IPoolManager poolManager)` |
+
 ## How it works
 
-Almost every fee mechanism in this catalogue is a guess about who is trading. The staleness tax guesses from elapsed time. The priority-fee tax guesses from what a trade bid for its position.
+Almost every fee mechanism in this catalogue is a guess about who is trading, and each one re-derives the same hidden quantity privately. This hook measures it once and publishes it.
 
-Each one re-derives the same hidden quantity privately, none of them publishes it, and no two of them agree. The quantity they are all reaching for has a clean on-chain signature. Arbitrage arrives first in its block, because being second is worthless when the whole trade is closing a gap somebody else can close instead.
+The signature it uses is position in the block. Arbitrage arrives first, because being second is worthless when the whole trade is closing a gap somebody else can close instead. Ordinary flow does not care where in a block it lands. So the split between swaps that led their block and swaps that followed one is a proxy for the split between informed and uninformed flow, and how far each group moves the price is a proxy for how costly the informed half is.
 
-Ordinary flow does not care where in a block it lands. So the split between swaps that led their block and swaps that followed one is a measurable proxy for the split between informed and uninformed flow, and the ratio of how far each population moves the price is a measure of how expensive the informed half is. This hook counts both and publishes them through {IFlowStats}: - `leadShareBps`: the fraction of swaps that were first in their block.
+In `beforeSwap` the hook reads the pool's tick and checks whether this pool's last traded block equals `block.number`. In `afterSwap` it reads the tick again, takes the absolute difference, and files the swap under leading or following. It publishes two numbers:
 
-- `leadImpactRatioBps`: how much further the average leading swap moves the price than the average following one. `10_000` means they move it equally. A pool being arbitraged reads well above that.
+- `leadShareBps`: leading swaps divided by all swaps, in basis points. Zero before any swap.
+- `leadImpactRatioBps`: the average ticks moved by a leading swap divided by the average for a following swap, in basis points of a ratio. `10_000` means they move the price equally and `30_000` means leaders move it three times as far. A pool being arbitraged reads well above `10_000`.
 
-The point is that it is a public good rather than a mechanism. It sets no fee, returns no delta, takes no payment and rejects nothing; a test asserts that a swap through a measured pool receives exactly what the same swap through an identical unhooked pool receives. Other hooks can price from it, routers can prefer pools whose flow is cheap to fill, providers can decide whether a pool is worth quoting, and indexers can rank pools by something more meaningful than volume.
+Counters saturate instead of wrapping: swap and lead counts at the `uint32` maximum, tick totals at the `uint64` maximum. A saturated counter stops moving and keeps a value a reader can recognise as capped, where a wrapped one would silently report a small number.
 
-Counters saturate rather than wrap. A wrapped counter reports a small number where a huge one belongs and every ratio derived from it becomes quietly wrong; a saturated one stops moving and keeps the last true value, which is a failure a reader can notice.
+Five things follow from the code and are worth knowing before you build on the numbers:
+
+- **The ratio reads zero when it cannot be computed.** It returns `0` unless there are both leading and following swaps, and it also returns `0` when the average following swap moved less than one tick or the average leading swap moved less than one tick. Zero means "no usable ratio", not parity. Parity is `10_000`.
+- **The numbers can be gamed by anyone who pays for a swap.** Position in the block is a place in the queue, not a property of the trade. A dust swap at the top of a block takes the lead slot and the large trade behind it is filed under following. A test pins this. Treat the figures as aggregate statistics over many blocks, not as a defence against someone who wants to move them.
+- **Impact is measured in ticks, so it is coarse.** A swap that moves the price but stays inside one tick records zero movement, and each average is an integer division of tick totals.
+- **"Block" means `block.number`.** On chains where `block.number` is not the chain's own block height (Arbitrum documents it as an approximation of the L1 block number), the first swap of each such interval leads, not the first of each real block.
+- **It costs gas.** Every swap through the pool reads the tick twice and writes the pool's counters and pending record to storage, and the trader pays for that gas.
 
 ## Prior art
 
@@ -37,19 +58,62 @@ First-in-block is a proxy, not a fact. A private-mempool arbitrage that lands se
 
 ## Using it
 
-Uniswap v4 removed `hookData` from `initialize`, so per-pool parameters arrive out of band. Fix them for a pool key whose pool does not exist yet, then initialize. Nobody can change them afterwards, including you.
+This hook needs no configuration. Deploy it with the chain's v4 `PoolManager` as its only constructor argument (see [Deploy](#deploy); the address needs the `0xc0` bits, so the deploy script mines a CREATE2 salt), then create a pool whose key names it. Every swap through that pool is measured from its first one. A pool's hook is fixed in its key, so an existing pool cannot be attached to it afterwards.
 
 ```solidity
-// This hook needs no configuration.
-
+PoolKey memory key = PoolKey({
+    currency0: currencyA,          // must sort below currency1
+    currency1: currencyB,
+    fee: 3000,
+    tickSpacing: 60,
+    hooks: IHooks(address(hook))
+});
 poolManager.initialize(key, startingSqrtPriceX96);
+
+// later, from any contract or off-chain
+uint256 share = IFlowStats(address(hook)).leadShareBps(key.toId());
+uint256 ratio = IFlowStats(address(hook)).leadImpactRatioBps(key.toId());
 ```
 
+Check that a hook speaks the interface with `supportsInterface(type(IFlowStats).interfaceId)`. For a time series, index `FlowObserved(id, lead, ticksMoved)` instead of polling the counters.
 
 ### Parameters
 
-This hook takes no per-pool configuration.
+None. The hook has no per-pool configuration.
 
+## FAQ
+
+### What is FlowClassifier?
+
+A Uniswap v4 hook that counts, per pool, how many swaps were first in their block and how far they moved the price, compared with the swaps behind them. It publishes the result through `IFlowStats` so that other contracts, routers and indexers can read a pool's flow quality. It changes nothing about the pool.
+
+### What does "leading" mean?
+
+A swap leads when it is the first swap the pool sees in the current `block.number`. Every later swap in that block, and in the same pool, follows. The next block starts a new leader.
+
+### What do `leadShareBps` and `leadImpactRatioBps` mean?
+
+`leadShareBps` is the percentage of swaps that led, in basis points, so `5000` is half. `leadImpactRatioBps` is how far the average leading swap moved the tick divided by the same figure for following swaps, so `10_000` is parity and `30_000` is three times as far. It returns `0` when either population is missing or an average rounds down to zero ticks.
+
+### Does it make swaps more expensive or change the price?
+
+It does not change what a swap pays or receives. `beforeSwap` returns a zero delta and no fee override, and a test compares a swap through a measured pool with the same swap through an identical unhooked pool. It does add gas to every swap, because it writes counters to storage.
+
+### Does it detect arbitrage or MEV?
+
+Not directly. It measures a proxy: arbitrage tends to land first in its block, so a high lead share with a high impact ratio is consistent with a pool being arbitraged. A private-mempool arbitrage that lands second is counted as following, and an ordinary swap that happens to be first is counted as leading. It is meaningful in aggregate and says nothing reliable about any single swap.
+
+### Can the numbers be manipulated?
+
+Yes. Anyone willing to pay a swap fee can take the lead slot with a dust swap, and the larger trade behind it is then counted as following. A test pins that behaviour. Read the figures over many blocks and do not rely on them where someone profits from moving them.
+
+### Can I attach it to a pool that already exists?
+
+No. A v4 pool's hook is part of its key and cannot be changed, so the pool has to be created with this hook's address. There is nothing to configure: initialize the pool and the first swap is measured.
+
+### Which chains does it work on, and is it audited?
+
+Any chain with a Uniswap v4 `PoolManager`, with the `block.number` caveat above. [`src/libraries/Chains.sol`](src/libraries/Chains.sol) lists the `PoolManager` for 18 chains and the deploy script picks it from `block.chainid`. The `deterministic` addresses in [`hook.json`](hook.json) are mined CREATE2 results with no code at them: nothing here is deployed. No third party has audited the contract. It is built on OpenZeppelin's `BaseHook` and tested against a real `PoolManager` with unit and fuzz tests, which is not an audit.
 
 ## The callbacks it claims
 
@@ -94,14 +158,10 @@ forge script script/Deploy.s.sol --rpc-url $RPC_URL
 forge script script/Deploy.s.sol --rpc-url $RPC_URL --broadcast --verify
 ```
 
-Needs `PRIVATE_KEY` in the environment and a funded deployer on the target chain. See [`docs/deploying.md`](docs/deploying.md).
+Needs a funded deployer on the target chain: `PRIVATE_KEY` in the environment, or `--account` / `--ledger`. See [`docs/deploying.md`](docs/deploying.md).
 
 ## Status
 
-**Unaudited.** Built to an audited shape, on OpenZeppelin's audited hook bases, and tested against a real `PoolManager`. No third party has reviewed it. Read "where it does not help" above before putting money behind it.
+**Unaudited.** Built on OpenZeppelin's hook bases and tested against a real `PoolManager`. No third party has reviewed this code. Read "where it does not help" above before putting money behind it.
 
 Not affiliated with Uniswap Labs.
-
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/flow-classifier&type=Date)](https://www.star-history.com/#nirholas/flow-classifier&Date)

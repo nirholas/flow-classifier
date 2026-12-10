@@ -1,55 +1,47 @@
 # AGENTS.md
 
-Operating notes for AI coding agents (Claude Code, Codex, Cursor, Copilot and others) working in this repository. Everything here is derived from the files actually in the tree, so trust it over guesses, and update it when the facts change.
+Notes for AI coding agents working in this repository. Everything here comes from the files in the tree.
 
 ## What this repository is
 
-Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.
+FlowClassifier is a Uniswap v4 hook (Solidity 0.8.26, Foundry, EVM `cancun`). It claims `beforeSwap` and `afterSwap` (address mask `0xc0`), records per pool how many swaps led their block (first by `block.number`) and the absolute tick movement of leading and following swaps, and publishes them through `IFlowStats` (`flowStats`, `leadShareBps`, `leadImpactRatioBps`) and the `FlowObserved` event. It returns a zero delta and no fee override, has no configuration, no owner and holds no funds. It is unaudited.
 
-- Homepage: https://flow-classifier.pages.dev
-- Source: https://github.com/nirholas/flow-classifier
-- Primary language: Solidity
-- License: Apache License 2.0 (see the LICENSE file)
+## Layout
 
-## Repository layout
-
-- `docs/`
-- `lib/`
-- `script/`
-- `src/`
-- `test/`
-- `web/`
-- `README.md`
-- `LICENSE`
-- `package.json`
-
-Tests live in `test/`. Add or update a test next to the code you change.
-
-## Setup
-
-```bash
-npm install
-```
+- `src/hooks/FlowClassifierHook.sol`: the hook. The NatSpec holds the summary, prior art and limitation that feed `hook.json` and the site.
+- `src/base/`: `ForgeHook` (OpenZeppelin `BaseHook` plus metadata), `ForgeMetadata`.
+- `src/interfaces/`: `IFlowStats`. `src/libraries/`: `Saturating` (counters that cap instead of wrapping), `Chains` (v4 `PoolManager` address per chain id).
+- `src/demo/` and `script/DeployLocal.s.sol`: faucet tokens, a router and a local-chain deploy for the site's demo.
+- `test/FlowClassifierHook.t.sol`: unit and fuzz tests against a real `PoolManager`. `test/utils/ForgeTest.sol` is the shared harness.
+- `script/Deploy.s.sol`: mines a CREATE2 salt and deploys.
+- `hook.json`: generated manifest (permissions, errors, deployments). `specURI()` points at its published copy.
+- `web/`: static site. `web/src/index.html` is the source, `web/build.mjs` writes `web/dist` (gitignored).
+- `docs/`: `deploying.md`, `integrating.md`. `lib/`: git submodules.
 
 ## Commands
 
-| Task | Command |
-|---|---|
-| build | `npm run build` |
+```bash
+git clone --recurse-submodules https://github.com/nirholas/flow-classifier
+forge build
+forge test            # 13 tests, fuzz runs 512 by default
+node web/build.mjs    # builds web/dist, no npm install needed
+```
 
-Run the test and lint commands above before you consider a change finished. If a command fails on code you did not touch, say so in your report instead of silently skipping it.
+There is no npm install step: `package.json` only names scripts that call `forge` and `node`.
 
-## Conventions
+## Rules
 
-- `.env` files are gitignored; never commit credentials, and read configuration from environment variables.
-- Commit messages follow Conventional Commits (`type(scope): summary`), matching the existing history.
-- Read the surrounding code before adding to it, and match its naming, file organisation and error-handling style.
-- Keep `README.md` accurate: if a change alters behaviour, commands or configuration, update the docs in the same commit.
-- Do not leave TODO comments, stub functions, placeholder data or commented-out code behind. Finish what you start or leave it out.
-- Small, focused commits with a subject line that describes the change, not the act of committing.
+- A change to a permission flag changes the required address bits (`0xc0`). Update `Deploy.s.sol` `FLAGS`, the test's `deployHookTo` flags, `hook.json` and the README together.
+- There is no `configure` and no per-pool configuration. Do not add one to the docs.
+- The hook must not change what a swap pays or receives: keep the zero delta and no fee override (a test compares against an unhooked pool).
+- `leadImpactRatioBps` returns `0` when it cannot compute a ratio. Do not describe zero as parity (`10_000`).
+- A dust swap at the top of a block takes the lead slot, so the figures are aggregate statistics, not a manipulation defence.
+- Do not describe the hook as deployed, audited or production-ready. The addresses in `hook.json` marked `deterministic` have no code at them.
+- Never commit `.env` or a private key. `PRIVATE_KEY` and `RPC_URL` come from the environment.
+- Do not add GitHub Actions workflows.
+- Commit messages follow `type(scope): what changed and why`.
 
 ## Where to raise things
 
-- Bugs and feature requests: https://github.com/nirholas/flow-classifier/issues
-- Questions and ideas: https://github.com/nirholas/flow-classifier/discussions
-- Security issues: report privately at https://github.com/nirholas/flow-classifier/security/advisories/new, never in a public issue.
+- Bugs and ideas: https://github.com/nirholas/flow-classifier/issues
+- Security issues: https://github.com/nirholas/flow-classifier/security/advisories/new, never a public issue.

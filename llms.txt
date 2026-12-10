@@ -1,12 +1,13 @@
 # flow-classifier
 
-> Publishes, on-chain, how much of a pool's order flow arrives first in the block and how far it moves the price when it does. It changes nothing about the pool it measures.
+> FlowClassifier is a Uniswap v4 hook that measures a pool's order flow and publishes it on-chain: the share of swaps first in their block and how far they move price versus later swaps. It never changes a swap. Unaudited.
 
-flow-classifier is an open-source repository by nirholas, part of the three.ws ecosystem.
+flow-classifier is an open-source Uniswap v4 hook (Solidity, Foundry, Apache-2.0) by nirholas, part of the three.ws ecosystem. Not deployed, not audited.
 
 ## Docs
 
 - [README](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md): install, usage and reference
+- [What it does](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#what-it-does)
 - [How it works](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#how-it-works)
 - [Prior art](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#prior-art)
 - [Where it does not help](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#where-it-does-not-help)
@@ -15,6 +16,7 @@ flow-classifier is an open-source repository by nirholas, part of the three.ws e
 - [It says what it is, on-chain](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#it-says-what-it-is-on-chain)
 - [Build and test](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#build-and-test)
 - [Deploy](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#deploy)
+- [FAQ](https://github.com/nirholas/flow-classifier/blob/HEAD/README.md#faq)
 - [AGENTS.md](https://github.com/nirholas/flow-classifier/blob/HEAD/AGENTS.md): guidance for coding agents
 - [Full text for LLMs](https://github.com/nirholas/flow-classifier/blob/HEAD/llms-full.txt): the README inlined
 
